@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snap Count</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap">
+<style>
+/* Layout: camera + form side by side on a laptop, stacked when narrow; counted list below. */
+:root {
+  --bg: #eef1f4; --panel: #ffffff; --ink: #15202b; --muted: #5b6b7a; --line: #d5dce3;
+  --soft: #f5f7f9; --accent: #f2b705; --accent-ink: #1a1400; --stripe: #15202b;
+  --ok: #1f7a46; --err: #b8322a;
+  --font-display: "Archivo", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f151b; --panel: #17202a; --ink: #e7edf3; --muted: #93a3b3; --line: #2a3746;
+    --soft: #1c2733; --accent: #f5c518; --stripe: #0f151b; --ok: #4cc584; --err: #ff7a6b; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.5; padding: 20px 16px 48px; }
+.wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+header { display: flex; flex-direction: column; gap: 10px; }
+.tape { height: 8px; border-radius: 2px; background: repeating-linear-gradient(-45deg, var(--accent) 0 12px, var(--stripe) 12px 24px); }
+.brand { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+h1 { font-family: var(--font-display); font-weight: 800; font-size: 30px; margin: 0; }
+h2 { font-family: var(--font-display); font-weight: 600; font-size: 18px; margin: 0; }
+.tally { font-family: var(--font-mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lede { margin: 0; color: var(--muted); max-width: 70ch; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+.label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+
+.cap { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 760px) { .cap { grid-template-columns: 1fr; } }
+.viewer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.stage { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #0b0f13; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
+.stage video, .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.stage .msg { position: absolute; inset: 0; display: grid; place-items: center; color: #c9d3dc; padding: 20px; text-align: center; }
+.frame { position: absolute; inset: 12%; border: 2px dashed rgba(242, 183, 5, 0.7); border-radius: 8px; pointer-events: none; }
+
+.btn { font: inherit; font-weight: 600; cursor: pointer; border-radius: 10px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); padding: 12px 16px; min-height: 46px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.btn:hover { border-color: var(--muted); }
+.btn:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.big { min-height: 58px; font-size: 17px; }
+.btn.danger { color: var(--err); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn svg { width: 22px; height: 22px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+.row > .btn { flex: 1 1 150px; }
+kbd { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--soft); }
+
+.fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; }
+input[type="text"], input[type="number"], select { font: inherit; color: var(--ink); background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-height: 44px; width: 100%; }
+.qty { display: grid; grid-template-columns: 46px 1fr 46px 96px; gap: 8px; }
+.qty input { font-family: var(--font-mono); font-size: 22px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.qty .btn { padding: 0; font-size: 22px; }
+.status { font-size: 14px; color: var(--muted); min-height: 1.5em; }
+.status.ok { color: var(--ok); } .status.err { color: var(--err); }
+.hint { font-size: 13px; color: var(--muted); }
+.spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--ink); border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: -1px; margin-right: 6px; }
+@keyframes s { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.idle { color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; padding: 16px; }
+
+.list { display: flex; flex-direction: column; }
+.item { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.item:first-child { border-top: 0; }
+.item img, .item .ph { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--soft); }
+.item .meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.item .name { font-weight: 600; overflow-wrap: anywhere; }
+.item .sub { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.item .count { font-family: var(--font-mono); font-weight: 600; font-size: 18px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.item .count small { font-size: 12px; color: var(--muted); font-weight: 500; margin-left: 3px; }
+.item .acts { display: flex; gap: 6px; justify-content: flex-end; margin-top: 4px; }
+.mini { font: inherit; font-size: 13px; background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+.mini:hover { color: var(--ink); border-color: var(--muted); }
+.mini.del:hover { color: var(--err); border-color: var(--err); }
+.item.example { opacity: 0.6; }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; border: 1px dashed var(--muted); color: var(--muted); padding: 1px 6px; border-radius: 4px; margin-right: 6px; }
+.confirm { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.confirm span { flex: 1 1 200px; }
+footer { font-size: 13px; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="tape" aria-hidden="true"></div>
+    <div class="brand">
+      <h1>Snap Count</h1>
+      <span class="tally" id="tally">0 items · 0 units</span>
+    </div>
+    <p class="lede">Hold an item up to the camera and press <kbd>Space</kbd> or <b>Capture</b>. Claude names it, you type how many, then press <kbd>Enter</kbd> to add it. Download the Excel sheet when you're done.</p>
+  </header>
+
+  <section class="card" id="captureCard">
+    <div class="cap">
+      <div class="viewer">
+        <div class="stage">
+          <video id="video" autoplay playsinline muted></video>
+          <img id="still" alt="Captured photo" hidden>
+          <div class="frame" id="frame" aria-hidden="true"></div>
+          <div class="msg" id="camMsg">Starting camera…</div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn primary big" id="snap" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            Capture
+          </button>
+          <button type="button" class="btn big" id="retake" hidden>Retake</button>
+        </div>
+        <div class="field" id="camPickWrap" hidden>
+          <label class="label" for="camPick">Camera</label>
+          <select id="camPick"></select>
+        </div>
+      </div>
+
+      <div>
+        <div class="idle" id="idle">Capture a photo to start. The item's name and quantity go here.</div>
+        <form id="draft" class="fields" hidden novalidate>
+          <div class="status" id="status" role="status" aria-live="polite"></div>
+          <div class="field">
+            <label class="label" for="name">Item name</label>
+            <input type="text" id="name" autocomplete="off" placeholder="e.g. 18650 Li-ion cell" maxlength="120">
+          </div>
+          <div class="field">
+            <label class="label" for="cat">Category</label>
+            <input type="text" id="cat" autocomplete="off" placeholder="e.g. Batteries" maxlength="60">
+          </div>
+          <div class="field">
+            <span class="label" id="qtyL">How many?</span>
+            <div class="qty" role="group" aria-labelledby="qtyL">
+              <button type="button" class="btn" id="minus" aria-label="One less">−</button>
+              <input type="number" id="qty" inputmode="decimal" min="0" step="any" aria-label="Quantity" placeholder="0">
+              <button type="button" class="btn" id="plus" aria-label="One more">+</button>
+              <select id="unit" aria-label="Unit">
+                <option>pcs</option><option>box</option><option>set</option><option>pack</option>
+                <option>m</option><option>kg</option><option>L</option><option>roll</option>
+              </select>
+            </div>
+            <span class="hint" id="countHint"></span>
+          </div>
+          <div class="field">
+            <label class="label" for="notes">Notes (optional)</label>
+            <input type="text" id="notes" autocomplete="off" placeholder="Shelf, bin, condition…" maxlength="200">
+          </div>
+          <div class="row">
+            <button type="submit" class="btn primary" id="addBtn">Add to list</button>
+            <button type="button" class="btn" id="cancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Counted items</h2>
+    <div class="list" id="list"></div>
+    <div class="row">
+      <button type="button" class="btn primary" id="xlsxBtn">Download Excel sheet</button>
+      <button type="button" class="btn danger" id="clearBtn">Clear list</button>
+    </div>
+    <div class="confirm" id="confirmClear" hidden>
+      <span>Remove all items from the list? Photos stay in the data folder.</span>
+      <button type="button" class="btn danger" id="clearYes">Remove all</button>
+      <button type="button" class="btn" id="clearNo">Keep</button>
+    </div>
+    <div class="status" id="listStatus" role="status" aria-live="polite"></div>
+  </section>
+
+  <footer>Runs on this laptop. The list is saved in ~/inventory-tool/data, and each Excel file is also kept in ~/inventory-tool/exports.</footer>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const video = $("video"), still = $("still"), camMsg = $("camMsg"), frame = $("frame");
+  const snap = $("snap"), retake = $("retake"), camPick = $("camPick"), camPickWrap = $("camPickWrap");
+  const idle = $("idle"), form = $("draft"), status = $("status");
+  const nameI = $("name"), catI = $("cat"), qtyI = $("qty"), unitI = $("unit"), notesI = $("notes"), hint = $("countHint");
+  const list = $("list"), tallyEl = $("tally"), listStatus = $("listStatus");
+
+  let items = [], draft = null, stream = null, nameTouched = false, catTouched = false, seq = 0;
+  const fmt = (n) => Number.isInteger(n) ? String(n) : String(+Number(n).toFixed(3));
+
+  function say(el, text, kind, busy) {
+    el.className = "status" + (kind ? " " + kind : "");
+    el.textContent = "";
+    if (busy) { const s = document.createElement("span"); s.className = "spin"; el.append(s); }
+    el.append(text);
+  }
+  async function api(path, opts) {
+    const r = await fetch(path, opts);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Request failed");
+    return j;
+  }
+
+  /* ---------- camera ---------- */
+  async function startCam(deviceId) {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    camMsg.hidden = false; camMsg.textContent = "Starting camera…"; snap.disabled = true;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: deviceId ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 960 } }
+                        : { width: { ideal: 1280 }, height: { ideal: 960 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      camMsg.hidden = true; snap.disabled = false;
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+      if (cams.length > 1 && !camPick.options.length) {
+        cams.forEach((c, i) => { const o = document.createElement("option"); o.value = c.deviceId; o.textContent = c.label || `Camera ${i + 1}`; camPick.append(o); });
+        camPickWrap.hidden = false;
+      }
+      const cur = stream.getVideoTracks()[0].getSettings().deviceId;
+      if (cur) camPick.value = cur;
+    } catch (e) {
+      camMsg.textContent = e && e.name === "NotAllowedError"
+        ? "Camera access was blocked. Click the camera icon in the address bar, allow it, then reload."
+        : "Couldn't start the camera. Check the camera privacy switch on the laptop, close other apps using it, then reload.";
+    }
+  }
+  camPick.addEventListener("change", () => startCam(camPick.value));
+
+  function showLive() { still.hidden = true; video.hidden = false; frame.hidden = false; retake.hidden = true; snap.hidden = false; }
+  function showStill(url) { still.src = url; still.hidden = false; video.hidden = true; frame.hidden = true; retake.hidden = false; snap.hidden = true; }
+
+  async function capture() {
+    if (snap.disabled || !video.videoWidth) return;
+    const w = video.videoWidth, h = video.videoHeight, k = Math.min(1, 1024 / Math.max(w, h));
+    const c = document.createElement("canvas");
+    c.width = Math.round(w * k); c.height = Math.round(h * k);
+    c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+    showStill(c.toDataURL("image/jpeg", 0.85));
+    openForm();
+    const my = ++seq;
+    say(status, "Saving photo…", "", true);
+    try {
+      const { id } = await api("/api/photo", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
+      if (my !== seq) return;
+      draft = { id, created: Date.now() };
+      say(status, "Claude is identifying the item…", "", true);
+      qtyI.focus();
+      const r = await api("/api/identify/" + id, { method: "POST" });
+      if (my !== seq || !draft) return;
+      if (r.error) { say(status, r.error, "err"); nameI.focus(); return; }
+      if (r.name && !nameTouched) nameI.value = r.name;
+      if (r.category && !catTouched) catI.value = r.category;
+      hint.textContent = r.count_visible ? `Claude sees about ${r.count_visible} in the photo. Enter the real count.` : "";
+      if (r.name) { say(status, "Identified. Check the name, enter how many, press Enter.", "ok"); qtyI.focus(); }
+      else { say(status, "No item recognised. Type the name, or retake the photo.", "err"); nameI.focus(); }
+    } catch (e) {
+      if (my !== seq) return;
+      say(status, "Couldn't reach the app. Is app.py still running?", "err");
+    }
+  }
+  snap.addEventListener("click", capture);
+  retake.addEventListener("click", () => { closeForm(); showLive(); });
+
+  /* ---------- form ---------- */
+  function openForm() { form.reset(); hint.textContent = ""; nameTouched = catTouched = false; idle.hidden = true; form.hidden = false; $("addBtn").textContent = "Add to list"; }
+  function closeForm() { seq++; draft = null; form.reset(); form.hidden = true; idle.hidden = false; status.textContent = ""; }
+  nameI.addEventListener("input", () => { nameTouched = true; });
+  catI.addEventListener("input", () => { catTouched = true; });
+  $("minus").addEventListener("click", () => { qtyI.value = fmt(Math.max(0, (Number(qtyI.value) || 0) - 1)); });
+  $("plus").addEventListener("click", () => { qtyI.value = fmt((Number(qtyI.value) || 0) + 1); });
+  $("cancelBtn").addEventListener("click", () => { closeForm(); showLive(); });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!draft) { say(status, "Wait for the photo to finish saving.", "err"); return; }
+    const name = nameI.value.trim(), qty = Number(qtyI.value);
+    if (!name) { say(status, "Enter the item name.", "err"); nameI.focus(); return; }
+    if (qtyI.value === "" || !Number.isFinite(qty) || qty <= 0) { say(status, "Enter how many (more than 0).", "err"); qtyI.focus(); return; }
+    try {
+      const it = await api("/api/items", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: draft.id, created: draft.created, name, category: catI.value.trim(), qty, unit: unitI.value, notes: notesI.value.trim() }) });
+      items = items.filter((x) => x.id !== it.id).concat(it).sort((a, b) => a.created - b.created);
+      render();
+      say(listStatus, `Added ${it.name} × ${fmt(it.qty)} ${it.unit}.`, "ok");
+      closeForm(); showLive();
+    } catch (err) { say(status, err.message, "err"); }
+  });
+
+  function editItem(it) {
+    seq++;
+    showStill("/photos/" + it.id + ".jpg");
+    openForm();
+    draft = { id: it.id, created: it.created };
+    nameI.value = it.name; catI.value = it.category || ""; qtyI.value = fmt(it.qty); unitI.value = it.unit || "pcs"; notesI.value = it.notes || "";
+    nameTouched = catTouched = true;
+    $("addBtn").textContent = "Save changes";
+    say(status, "Editing this item.", "");
+    $("captureCard").scrollIntoView({ behavior: "smooth" });
+    qtyI.focus();
+  }
+  async function deleteItem(it) {
+    try { await api("/api/items/" + it.id, { method: "DELETE" }); items = items.filter((x) => x.id !== it.id); render(); }
+    catch { say(listStatus, "Couldn't delete. Is app.py still running?", "err"); }
+  }
+
+  /* ---------- keyboard ---------- */
+  document.addEventListener("keydown", (e) => {
+    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
+    if (e.code === "Space" && !typing && !snap.hidden) { e.preventDefault(); capture(); }
+    if (e.key === "Escape" && !form.hidden) { closeForm(); showLive(); }
+  });
+
+  /* ---------- list ---------- */
+  function render() {
+    list.textContent = "";
+    if (!items.length) {
+      const row = document.createElement("div");
+      row.className = "item example";
+      row.innerHTML = '<div class="ph" aria-hidden="true"></div><div class="meta"><span class="name"><span class="tag">Example</span>M3 × 10 mm hex screws</span><span class="sub">Fasteners · Bin A3. Your items appear here.</span></div><div class="count">120<small>pcs</small></div>';
+      list.append(row);
+    }
+    for (const it of items) {
+      const row = document.createElement("div"); row.className = "item";
+      const img = document.createElement("img"); img.src = "/photos/" + it.id + ".jpg"; img.alt = it.name; img.loading = "lazy";
+      const meta = document.createElement("div"); meta.className = "meta";
+      const nm = document.createElement("span"); nm.className = "name"; nm.textContent = it.name;
+      const sub = document.createElement("span"); sub.className = "sub"; sub.textContent = [it.category, it.notes].filter(Boolean).join(" · ") || "—";
+      meta.append(nm, sub);
+      const right = document.createElement("div");
+      const count = document.createElement("div"); count.className = "count"; count.textContent = fmt(it.qty);
+      const u = document.createElement("small"); u.textContent = it.unit; count.append(u);
+      const acts = document.createElement("div"); acts.className = "acts";
+      const eb = document.createElement("button"); eb.type = "button"; eb.className = "mini"; eb.textContent = "Edit"; eb.onclick = () => editItem(it);
+      const db = document.createElement("button"); db.type = "button"; db.className = "mini del"; db.textContent = "Delete"; db.onclick = () => deleteItem(it);
+      acts.append(eb, db); right.append(count, acts);
+      row.append(img, meta, right); list.append(row);
+    }
+    const units = items.reduce((a, it) => a + Number(it.qty || 0), 0);
+    tallyEl.textContent = `${items.length} item${items.length === 1 ? "" : "s"} · ${fmt(units)} units`;
+    $("clearBtn").disabled = !items.length;
+  }
+
+  $("clearBtn").onclick = () => { $("confirmClear").hidden = false; };
+  $("clearNo").onclick = () => { $("confirmClear").hidden = true; };
+  $("clearYes").onclick = async () => {
+    try { await api("/api/clear", { method: "POST" }); items = []; render(); say(listStatus, "List cleared.", ""); }
+    catch { say(listStatus, "Couldn't clear. Is app.py still running?", "err"); }
+    $("confirmClear").hidden = true;
+  };
+
+  $("xlsxBtn").onclick = async () => {
+    if (!items.length) { say(listStatus, "Add at least one item first.", "err"); return; }
+    say(listStatus, "Building the sheet…", "", true);
+    try {
+      const r = await fetch("/api/export");
+      if (!r.ok) throw new Error();
+      const blob = await r.blob();
+      const name = (r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "inventory.xlsx";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      say(listStatus, `Downloaded ${name}. A copy is also in ~/inventory-tool/exports.`, "ok");
+    } catch { say(listStatus, "Couldn't build the sheet. Is app.py still running?", "err"); }
+  };
+
+  /* ---------- start ---------- */
+  render();
+  api("/api/items").then((d) => { items = d; render(); }).catch(() => say(listStatus, "Couldn't load the list. Is app.py still running?", "err"));
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) startCam();
+  else camMsg.textContent = "This browser can't use the camera here. Open http://127.0.0.1:8765 in Chrome or Firefox.";
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Snap Count: photo inventory with the laptop camera.
+
+Run:  python3 ~/inventory-tool/app.py
+Opens http://127.0.0.1:8765 in your browser. Press Ctrl+C here to stop.
+
+- The browser shows the webcam. Capture a photo, Claude names the item,
+  you enter the quantity, and it goes on the list.
+- "Download Excel" builds a sheet with photo, name and quantity.
+- Data lives in ~/inventory-tool/data (items.json + photos/).
+  Excel files are also saved in ~/inventory-tool/exports.
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+import webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
+from openpyxl.styles import Alignment, Font, PatternFill
+from PIL import Image
+
+HOST, PORT = "127.0.0.1", 8765
+BASE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(BASE, "data")
+PHOTOS = os.path.join(DATA, "photos")
+THUMBS = os.path.join(DATA, "thumbs")
+EXPORTS = os.path.join(BASE, "exports")
+ITEMS = os.path.join(DATA, "items.json")
+MODEL = os.environ.get("SNAPCOUNT_MODEL", "haiku")  # haiku = fast; set "sonnet" for harder items
+for d in (PHOTOS, THUMBS, EXPORTS):
+    os.makedirs(d, exist_ok=True)
+
+lock = threading.Lock()
+ID_RE = re.compile(r"^[a-f0-9]{12}$")
+
+PROMPT = (
+    "Read the image {fname}. It was taken with a laptop webcam while counting stock "
+    "for an inventory list. Identify the main item held up or placed in front of the camera. "
+    'Reply with only a JSON object like {{"name": "M3 x 10 mm hex socket screw", '
+    '"category": "Fasteners", "count_visible": 12}}. '
+    "name: short inventory-style name, max 60 characters; include brand, model, size or rating "
+    "if you can read it. category: one or two words. "
+    "count_visible: how many of the item you can see, as a whole number, or null. "
+    'If no item is visible, use "name": "".'
+)
+
+
+def find_claude():
+    p = shutil.which("claude")
+    if p:
+        return p
+    hits = glob.glob(os.path.expanduser(
+        "~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"))
+    return sorted(hits, key=lambda s: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", s)])[-1] if hits else None
+
+
+def load_items():
+    try:
+        with open(ITEMS) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def save_items(items):
+    tmp = ITEMS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(items, f, indent=1)
+    os.replace(tmp, ITEMS)
+
+
+def identify(item_id):
+    claude = find_claude()
+    if not claude:
+        return {"error": "Claude Code isn't installed where this app can find it. Type the name yourself."}
+    fname = item_id + ".jpg"
+    try:
+        out = subprocess.run(
+            [claude, "-p", PROMPT.format(fname=fname), "--allowedTools", "Read", "--model", MODEL],
+            cwd=PHOTOS, capture_output=True, text=True, timeout=120,
+        ).stdout
+    except subprocess.TimeoutExpired:
+        return {"error": "Claude took too long. Type the name yourself."}
+    m = re.search(r"\{.*\}", out, re.S)
+    if not m:
+        return {"error": "Claude couldn't name it this time. Type the name yourself."}
+    try:
+        r = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return {"error": "Claude couldn't name it this time. Type the name yourself."}
+    n = r.get("count_visible")
+    return {
+        "name": str(r.get("name") or "")[:120],
+        "category": str(r.get("category") or "")[:60],
+        "count_visible": int(n) if isinstance(n, (int, float)) and n > 0 else None,
+    }
+
+
+def build_xlsx():
+    items = load_items()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Inventory"
+    heads = ["No.", "Photo", "Item", "Category", "Qty", "Unit", "Notes", "Counted at"]
+    widths = [6, 17, 38, 18, 10, 8, 30, 18]
+    ws.append(heads)
+    for i, w in enumerate(widths):
+        ws.column_dimensions[chr(65 + i)].width = w
+    for c in ws[1]:
+        c.font = Font(bold=True, color="1A1400")
+        c.fill = PatternFill("solid", fgColor="F2B705")
+        c.alignment = Alignment(vertical="center")
+    ws.freeze_panes = "A2"
+    for n, it in enumerate(items, start=1):
+        r = n + 1
+        ws.append([n, "", it["name"], it.get("category", ""), it["qty"], it.get("unit", "pcs"),
+                   it.get("notes", ""), datetime.fromtimestamp(it["created"] / 1000)])
+        ws.row_dimensions[r].height = 84
+        for c in ws[r]:
+            c.alignment = Alignment(vertical="center", wrap_text=True)
+        ws.cell(r, 8).number_format = "yyyy-mm-dd hh:mm"
+        src = os.path.join(PHOTOS, it["id"] + ".jpg")
+        thumb = os.path.join(THUMBS, it["id"] + ".png")
+        if os.path.exists(src):
+            if not os.path.exists(thumb):
+                im = Image.open(src).convert("RGB")
+                side = min(im.size)
+                im = im.crop(((im.width - side) // 2, (im.height - side) // 2,
+                              (im.width + side) // 2, (im.height + side) // 2)).resize((208, 208))
+                im.save(thumb)
+            pic = XLImage(thumb)
+            pic.width = pic.height = 104
+            ws.add_image(pic, f"B{r}")
+    last = len(items) + 1
+    ws.append(["", "", "Total", "", f"=SUM(E2:E{last})"])
+    for c in ws[last + 1]:
+        c.font = Font(bold=True)
+    name = f"inventory-{datetime.now():%Y-%m-%d-%H%M}.xlsx"
+    path = os.path.join(EXPORTS, name)
+    wb.save(path)
+    return path, name
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body=b"", ctype="application/json", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self, limit=15_000_000):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            raise ValueError("too large")
+        return self.rfile.read(n)
+
+    def do_GET(self):
+        if self.path in ("/", "/index.html"):
+            with open(os.path.join(BASE, "index.html"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8")
+        if self.path == "/api/items":
+            return self.send(200, load_items())
+        m = re.match(r"^/photos/([a-f0-9]{12})\.jpg$", self.path)
+        if m:
+            p = os.path.join(PHOTOS, m.group(1) + ".jpg")
+            if os.path.exists(p):
+                with open(p, "rb") as f:
+                    return self.send(200, f.read(), "image/jpeg")
+            return self.send(404, {"error": "not found"})
+        if self.path == "/api/export":
+            with lock:
+                path, name = build_xlsx()
+            with open(path, "rb") as f:
+                data = f.read()
+            return self.send(200, data,
+                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             {"Content-Disposition": f'attachment; filename="{name}"', "X-Saved-As": path})
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        try:
+            if self.path == "/api/photo":
+                data = self.body()
+                if not data.startswith(b"\xff\xd8"):
+                    return self.send(400, {"error": "not a JPEG"})
+                item_id = uuid.uuid4().hex[:12]
+                with open(os.path.join(PHOTOS, item_id + ".jpg"), "wb") as f:
+                    f.write(data)
+                return self.send(200, {"id": item_id})
+            m = re.match(r"^/api/identify/([a-f0-9]{12})$", self.path)
+            if m:
+                return self.send(200, identify(m.group(1)))
+            if self.path == "/api/items":
+                it = json.loads(self.body(100_000))
+                if not ID_RE.match(str(it.get("id", ""))):
+                    return self.send(400, {"error": "bad id"})
+                clean = {
+                    "id": it["id"],
+                    "name": str(it.get("name", "")).strip()[:120],
+                    "category": str(it.get("category", "")).strip()[:60],
+                    "qty": float(it.get("qty", 0)),
+                    "unit": str(it.get("unit", "pcs"))[:10],
+                    "notes": str(it.get("notes", "")).strip()[:200],
+                    "created": int(it.get("created") or time.time() * 1000),
+                }
+                if clean["qty"].is_integer():
+                    clean["qty"] = int(clean["qty"])
+                if not clean["name"] or clean["qty"] <= 0:
+                    return self.send(400, {"error": "name and quantity are required"})
+                with lock:
+                    items = [x for x in load_items() if x["id"] != clean["id"]]
+                    items.append(clean)
+                    items.sort(key=lambda x: x["created"])
+                    save_items(items)
+                return self.send(200, clean)
+            if self.path == "/api/clear":
+                with lock:
+                    save_items([])
+                return self.send(200, {"ok": True})
+        except (ValueError, json.JSONDecodeError) as e:
+            return self.send(400, {"error": str(e)})
+        self.send(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        m = re.match(r"^/api/items/([a-f0-9]{12})$", self.path)
+        if not m:
+            return self.send(404, {"error": "not found"})
+        with lock:
+            save_items([x for x in load_items() if x["id"] != m.group(1)])
+        self.send(200, {"ok": True})
+
+
+if __name__ == "__main__":
+    srv = ThreadingHTTPServer((HOST, PORT), H)
+    url = f"http://{HOST}:{PORT}"
+    print(f"Snap Count running at {url}  (Ctrl+C to stop)")
+    print(f"Data: {DATA}\nExcel files: {EXPORTS}")
+    if not os.environ.get("SNAPCOUNT_NO_BROWSER"):
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")

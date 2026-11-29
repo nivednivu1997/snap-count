@@ -1,0 +1,6 @@
+data/
+exports/
+*.log
+__pycache__/
+*.pyc
+.venv/
