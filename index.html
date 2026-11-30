@@ -95,7 +95,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
       <h1>Snap Count</h1>
       <span class="tally" id="tally">0 items · 0 units</span>
     </div>
-    <p class="lede">Hold an item up to the camera and press <kbd>Space</kbd> or <b>Capture</b>. Claude names it, you type how many, then press <kbd>Enter</kbd> to add it. Download the Excel sheet when you're done.</p>
+    <p class="lede">Hold an item up to the camera and press <kbd>Space</kbd> or <b>Capture</b>. The app names it, you type how many, then press <kbd>Enter</kbd> to add it. Download the Excel sheet when you're done.</p>
   </header>
 
   <section class="card" id="captureCard">
@@ -247,14 +247,14 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
       const { id } = await api("/api/photo", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
       if (my !== seq) return;
       draft = { id, created: Date.now() };
-      say(status, "Claude is identifying the item…", "", true);
+      say(status, "Identifying the item…", "", true);
       qtyI.focus();
       const r = await api("/api/identify/" + id, { method: "POST" });
       if (my !== seq || !draft) return;
       if (r.error) { say(status, r.error, "err"); nameI.focus(); return; }
       if (r.name && !nameTouched) nameI.value = r.name;
       if (r.category && !catTouched) catI.value = r.category;
-      hint.textContent = r.count_visible ? `Claude sees about ${r.count_visible} in the photo. Enter the real count.` : "";
+      hint.textContent = r.count_visible ? `The AI sees about ${r.count_visible} in the photo. Enter the real count.` : "";
       if (r.name) { say(status, "Identified. Check the name, enter how many, press Enter.", "ok"); qtyI.focus(); }
       else { say(status, "No item recognised. Type the name, or retake the photo.", "err"); nameI.focus(); }
     } catch (e) {

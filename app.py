@@ -4,13 +4,16 @@
 Run:  python3 ~/inventory-tool/app.py
 Opens http://127.0.0.1:8765 in your browser. Press Ctrl+C here to stop.
 
-- The browser shows the webcam. Capture a photo, Claude names the item,
-  you enter the quantity, and it goes on the list.
+- The browser shows the webcam. Capture a photo, an AI model names the item,
+  you enter the quantity, and it goes on the list. The model is Claude (through
+  Claude Code) or a free open-source model running locally in Ollama.
 - "Download Excel" builds a sheet with photo, name and quantity.
 - Data lives in ~/inventory-tool/data (items.json + photos/).
   Excel files are also saved in ~/inventory-tool/exports.
 """
+import base64
 import glob
+import io
 import json
 import os
 import re
@@ -18,6 +21,8 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import webbrowser
 from datetime import datetime
@@ -36,6 +41,13 @@ THUMBS = os.path.join(DATA, "thumbs")
 EXPORTS = os.path.join(BASE, "exports")
 ITEMS = os.path.join(DATA, "items.json")
 MODEL = os.environ.get("SNAPCOUNT_MODEL", "haiku")  # haiku = fast; set "sonnet" for harder items
+# Which AI names items: "claude" (Claude Code), "ollama" (local open-source model),
+# or "auto" = Claude Code if it's installed, otherwise Ollama.
+ENGINE = os.environ.get("SNAPCOUNT_ENGINE", "auto").lower()
+OLLAMA_MODEL = os.environ.get("SNAPCOUNT_OLLAMA_MODEL", "qwen2.5vl:3b")
+OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+if not OLLAMA_URL.startswith("http"):
+    OLLAMA_URL = "http://" + OLLAMA_URL
 for d in (PHOTOS, THUMBS, EXPORTS):
     os.makedirs(d, exist_ok=True)
 
@@ -43,7 +55,7 @@ lock = threading.Lock()
 ID_RE = re.compile(r"^[a-f0-9]{12}$")
 
 PROMPT = (
-    "Read the image {fname}. It was taken with a laptop webcam while counting stock "
+    "{intro} It was taken with a laptop webcam while counting stock "
     "for an inventory list. Identify the main item held up or placed in front of the camera. "
     'Reply with only a JSON object like {{"name": "M3 x 10 mm hex socket screw", '
     '"category": "Fasteners", "count_visible": 12}}. '
@@ -78,31 +90,85 @@ def save_items(items):
     os.replace(tmp, ITEMS)
 
 
-def identify(item_id):
-    claude = find_claude()
-    if not claude:
-        return {"error": "Claude Code isn't installed where this app can find it. Type the name yourself."}
-    fname = item_id + ".jpg"
-    try:
-        out = subprocess.run(
-            [claude, "-p", PROMPT.format(fname=fname), "--allowedTools", "Read", "--model", MODEL],
-            cwd=PHOTOS, capture_output=True, text=True, timeout=120,
-        ).stdout
-    except subprocess.TimeoutExpired:
-        return {"error": "Claude took too long. Type the name yourself."}
-    m = re.search(r"\{.*\}", out, re.S)
+def pick_engine():
+    if ENGINE in ("claude", "ollama"):
+        return ENGINE
+    return "claude" if find_claude() else "ollama"
+
+
+def parse_reply(out, who):
+    m = re.search(r"\{.*\}", out or "", re.S)
     if not m:
-        return {"error": "Claude couldn't name it this time. Type the name yourself."}
+        return {"error": f"{who} couldn't name it this time. Type the name yourself."}
     try:
         r = json.loads(m.group(0))
     except json.JSONDecodeError:
-        return {"error": "Claude couldn't name it this time. Type the name yourself."}
+        return {"error": f"{who} couldn't name it this time. Type the name yourself."}
     n = r.get("count_visible")
     return {
         "name": str(r.get("name") or "")[:120],
         "category": str(r.get("category") or "")[:60],
         "count_visible": int(n) if isinstance(n, (int, float)) and n > 0 else None,
     }
+
+
+def identify_claude(item_id):
+    claude = find_claude()
+    if not claude:
+        return {"error": "Claude Code isn't installed where this app can find it. Type the name yourself."}
+    fname = item_id + ".jpg"
+    try:
+        out = subprocess.run(
+            [claude, "-p", PROMPT.format(intro=f"Read the image {fname}."), "--allowedTools", "Read", "--model", MODEL],
+            cwd=PHOTOS, capture_output=True, text=True, timeout=120,
+        ).stdout
+    except subprocess.TimeoutExpired:
+        return {"error": "Claude took too long. Type the name yourself."}
+    return parse_reply(out, "Claude")
+
+
+def identify_ollama(item_id):
+    # Shrink the photo first: small local models run much faster on smaller images.
+    with Image.open(os.path.join(PHOTOS, item_id + ".jpg")) as im:
+        im = im.convert("RGB")
+        im.thumbnail((768, 768))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+    payload = {
+        "model": OLLAMA_MODEL,
+        "messages": [{
+            "role": "user",
+            "content": PROMPT.format(intro="Look at the attached image."),
+            "images": [base64.b64encode(buf.getvalue()).decode()],
+        }],
+        "format": "json",
+        "stream": False,
+        "keep_alive": "30m",  # keep the model loaded between photos
+        "options": {"temperature": 0},
+    }
+    req = urllib.request.Request(
+        OLLAMA_URL + "/api/chat", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            out = json.load(resp).get("message", {}).get("content", "")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        if e.code == 404 or "not found" in detail:
+            return {"error": f"The model {OLLAMA_MODEL} isn't downloaded. Run: ollama pull {OLLAMA_MODEL}"}
+        return {"error": f"Ollama had a problem ({e.code}). Type the name yourself."}
+    except (urllib.error.URLError, ConnectionError, OSError) as e:
+        if "timed out" in str(e):
+            return {"error": "The local model took too long. Type the name yourself."}
+        if ENGINE == "auto":
+            return {"error": "No AI found to name items. Install Claude Code, or install Ollama "
+                             "(see README). Type the name yourself."}
+        return {"error": "Ollama isn't running. Start the Ollama app, then try again."}
+    return parse_reply(out, "The local model")
+
+
+def identify(item_id):
+    return identify_claude(item_id) if pick_engine() == "claude" else identify_ollama(item_id)
 
 
 def build_xlsx():
@@ -253,6 +319,10 @@ if __name__ == "__main__":
     url = f"http://{HOST}:{PORT}"
     print(f"Snap Count running at {url}  (Ctrl+C to stop)")
     print(f"Data: {DATA}\nExcel files: {EXPORTS}")
+    if pick_engine() == "claude":
+        print(f"Naming items with: Claude Code ({MODEL})")
+    else:
+        print(f"Naming items with: Ollama ({OLLAMA_MODEL}) at {OLLAMA_URL}")
     if not os.environ.get("SNAPCOUNT_NO_BROWSER"):
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
