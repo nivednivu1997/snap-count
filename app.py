@@ -3,6 +3,7 @@
 
 Run:  python3 ~/inventory-tool/app.py
 Opens http://127.0.0.1:8765 in your browser. Press Ctrl+C here to stop.
+Add --phone to also use it from a phone on the same Wi-Fi.
 
 - The browser shows the webcam. Capture a photo, an AI model names the item,
   you enter the quantity, and it goes on the list. The model is Claude (through
@@ -17,11 +18,15 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
@@ -34,6 +39,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from PIL import Image
 
 HOST, PORT = "127.0.0.1", 8765
+# Phone mode: listen on the Wi-Fi too. Other devices need the secret key from the printed link.
+PHONE = "--phone" in sys.argv[1:] or os.environ.get("SNAPCOUNT_PHONE") == "1"
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
 PHOTOS = os.path.join(DATA, "photos")
@@ -52,6 +59,37 @@ for d in (PHOTOS, THUMBS, EXPORTS):
     os.makedirs(d, exist_ok=True)
 
 lock = threading.Lock()
+
+
+def phone_key():
+    """A secret kept in data/, so the phone's saved link keeps working after restarts."""
+    p = os.path.join(DATA, "phone_key.txt")
+    try:
+        with open(p) as f:
+            k = f.read().strip()
+        if len(k) >= 16:
+            return k
+    except FileNotFoundError:
+        pass
+    k = secrets.token_urlsafe(16)
+    with open(p, "w") as f:
+        f.write(k)
+    os.chmod(p, 0o600)
+    return k
+
+
+KEY = phone_key() if PHONE else None
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))  # picks the Wi-Fi address; nothing is sent
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
 ID_RE = re.compile(r"^[a-f0-9]{12}$")
 
 PROMPT = (
@@ -227,10 +265,42 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if getattr(self, "set_cookie", None):
+            self.send_header("Set-Cookie", self.set_cookie)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def allowed(self):
+        """Requests from this laptop are always fine. Others need the phone key."""
+        if self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return True
+        if not KEY:
+            return False
+        # The page adds ?key=... to every request. A cookie is the backup, for
+        # when the phone opens the bare address later.
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("key", [""])[0]
+        if q and secrets.compare_digest(q.encode(), KEY.encode()):
+            self.set_cookie = f"snapkey={KEY}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
+            return True
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "snapkey" and secrets.compare_digest(v.encode(), KEY.encode()):
+                return True
+        why = "wrong key" if q else "no key in the link"
+        print(f"Blocked {self.client_address[0]} ({why}): {urllib.parse.urlsplit(self.path).path}", flush=True)
+        return False
+
+    def gate(self):
+        self.set_cookie = None
+        ok = self.allowed()
+        self.path = urllib.parse.urlsplit(self.path).path  # route without ?key=...
+        if not ok:
+            self.send(403, "No access. On the phone, open the link (or scan the QR code) shown in the "
+                      "laptop's terminal.".encode(), "text/plain; charset=utf-8")
+            return False
+        return True
 
     def body(self, limit=15_000_000):
         n = int(self.headers.get("Content-Length") or 0)
@@ -239,6 +309,8 @@ class H(BaseHTTPRequestHandler):
         return self.rfile.read(n)
 
     def do_GET(self):
+        if not self.gate():
+            return
         if self.path in ("/", "/index.html"):
             with open(os.path.join(BASE, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -262,6 +334,8 @@ class H(BaseHTTPRequestHandler):
         self.send(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self.gate():
+            return
         try:
             if self.path == "/api/photo":
                 data = self.body()
@@ -306,6 +380,8 @@ class H(BaseHTTPRequestHandler):
         self.send(404, {"error": "not found"})
 
     def do_DELETE(self):
+        if not self.gate():
+            return
         m = re.match(r"^/api/items/([a-f0-9]{12})$", self.path)
         if not m:
             return self.send(404, {"error": "not found"})
@@ -315,9 +391,25 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer((HOST, PORT), H)
+    srv = ThreadingHTTPServer(("0.0.0.0" if PHONE else HOST, PORT), H)
     url = f"http://{HOST}:{PORT}"
     print(f"Snap Count running at {url}  (Ctrl+C to stop)")
+    if PHONE:
+        ip = lan_ip()
+        if not ip:
+            print("\nPhone mode: couldn't find this laptop's Wi-Fi address. Is it connected to Wi-Fi?")
+        else:
+            phone_url = f"http://{ip}:{PORT}/?key={KEY}"
+            print(f"\nOn your phone (same Wi-Fi), open:\n  {phone_url}")
+            try:
+                import qrcode
+                qr = qrcode.QRCode(border=1)
+                qr.add_data(phone_url)
+                print("Or scan this with the phone's camera:")
+                qr.print_ascii(invert=True)
+            except ImportError:
+                print("(For a QR code here, install it: sudo apt install python3-qrcode  or  pip install qrcode)")
+        print()
     print(f"Data: {DATA}\nExcel files: {EXPORTS}")
     if pick_engine() == "claude":
         print(f"Naming items with: Claude Code ({MODEL})")

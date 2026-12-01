@@ -113,6 +113,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
             Capture
           </button>
           <button type="button" class="btn big" id="retake" hidden>Retake</button>
+          <input type="file" id="filePick" accept="image/*" capture="environment" hidden>
         </div>
         <div class="field" id="camPickWrap" hidden>
           <label class="label" for="camPick">Camera</label>
@@ -185,7 +186,9 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
   const nameI = $("name"), catI = $("cat"), qtyI = $("qty"), unitI = $("unit"), notesI = $("notes"), hint = $("countHint");
   const list = $("list"), tallyEl = $("tally"), listStatus = $("listStatus");
 
+  const filePick = $("filePick"), snapLabel = snap.lastChild;
   let items = [], draft = null, stream = null, nameTouched = false, catTouched = false, seq = 0;
+  let fileMode = false;  // true = use the phone's camera app instead of a live feed
   const fmt = (n) => Number.isInteger(n) ? String(n) : String(+Number(n).toFixed(3));
 
   function say(el, text, kind, busy) {
@@ -194,8 +197,11 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     if (busy) { const s = document.createElement("span"); s.className = "spin"; el.append(s); }
     el.append(text);
   }
+  // Phone mode: the link has ?key=...; send it with every request.
+  const KEY = new URLSearchParams(location.search).get("key");
+  const withKey = (path) => KEY ? path + "?key=" + encodeURIComponent(KEY) : path;
   async function api(path, opts) {
-    const r = await fetch(path, opts);
+    const r = await fetch(withKey(path), opts);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || "Request failed");
     return j;
@@ -222,22 +228,50 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
       const cur = stream.getVideoTracks()[0].getSettings().deviceId;
       if (cur) camPick.value = cur;
     } catch (e) {
-      camMsg.textContent = e && e.name === "NotAllowedError"
-        ? "Camera access was blocked. Click the camera icon in the address bar, allow it, then reload."
-        : "Couldn't start the camera. Check the camera privacy switch on the laptop, close other apps using it, then reload.";
+      useFileMode(e && e.name === "NotAllowedError"
+        ? "Camera access was blocked. To use the live view, allow the camera in the address bar and reload. Or tap Take photo."
+        : "Couldn't start the live camera. Tap Take photo to pick or shoot a photo instead.");
     }
   }
+
+  /* Phones on plain http can't show a live feed, so open the phone's own camera app. */
+  function useFileMode(msg) {
+    fileMode = true;
+    video.hidden = true; frame.hidden = true;
+    camMsg.hidden = false; camMsg.textContent = msg;
+    snapLabel.textContent = " Take photo";
+    snap.disabled = false;
+  }
+  filePick.addEventListener("change", async () => {
+    const f = filePick.files[0];
+    filePick.value = "";
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    try {
+      const img = new Image();
+      await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+      await submitPhoto(img, img.naturalWidth, img.naturalHeight);
+    } catch {
+      camMsg.textContent = "Couldn't open that photo. Try again, or choose a JPEG or PNG.";
+    } finally { URL.revokeObjectURL(url); }
+  });
   camPick.addEventListener("change", () => startCam(camPick.value));
 
-  function showLive() { still.hidden = true; video.hidden = false; frame.hidden = false; retake.hidden = true; snap.hidden = false; }
+  function showLive() { still.hidden = true; video.hidden = fileMode; frame.hidden = fileMode; retake.hidden = true; snap.hidden = false; }
   function showStill(url) { still.src = url; still.hidden = false; video.hidden = true; frame.hidden = true; retake.hidden = false; snap.hidden = true; }
 
   async function capture() {
-    if (snap.disabled || !video.videoWidth) return;
-    const w = video.videoWidth, h = video.videoHeight, k = Math.min(1, 1024 / Math.max(w, h));
+    if (snap.disabled) return;
+    if (fileMode) return filePick.click();
+    if (!video.videoWidth) return;
+    await submitPhoto(video, video.videoWidth, video.videoHeight);
+  }
+
+  async function submitPhoto(src, w, h) {
+    const k = Math.min(1, 1024 / Math.max(w, h));
     const c = document.createElement("canvas");
     c.width = Math.round(w * k); c.height = Math.round(h * k);
-    c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
     const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
     showStill(c.toDataURL("image/jpeg", 0.85));
     openForm();
@@ -263,7 +297,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     }
   }
   snap.addEventListener("click", capture);
-  retake.addEventListener("click", () => { closeForm(); showLive(); });
+  retake.addEventListener("click", () => { closeForm(); showLive(); if (fileMode) filePick.click(); });
 
   /* ---------- form ---------- */
   function openForm() { form.reset(); hint.textContent = ""; nameTouched = catTouched = false; idle.hidden = true; form.hidden = false; $("addBtn").textContent = "Add to list"; }
@@ -292,7 +326,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
 
   function editItem(it) {
     seq++;
-    showStill("/photos/" + it.id + ".jpg");
+    showStill(withKey("/photos/" + it.id + ".jpg"));
     openForm();
     draft = { id: it.id, created: it.created };
     nameI.value = it.name; catI.value = it.category || ""; qtyI.value = fmt(it.qty); unitI.value = it.unit || "pcs"; notesI.value = it.notes || "";
@@ -325,7 +359,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     }
     for (const it of items) {
       const row = document.createElement("div"); row.className = "item";
-      const img = document.createElement("img"); img.src = "/photos/" + it.id + ".jpg"; img.alt = it.name; img.loading = "lazy";
+      const img = document.createElement("img"); img.src = withKey("/photos/" + it.id + ".jpg"); img.alt = it.name; img.loading = "lazy";
       const meta = document.createElement("div"); meta.className = "meta";
       const nm = document.createElement("span"); nm.className = "name"; nm.textContent = it.name;
       const sub = document.createElement("span"); sub.className = "sub"; sub.textContent = [it.category, it.notes].filter(Boolean).join(" · ") || "—";
@@ -356,7 +390,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
     if (!items.length) { say(listStatus, "Add at least one item first.", "err"); return; }
     say(listStatus, "Building the sheet…", "", true);
     try {
-      const r = await fetch("/api/export");
+      const r = await fetch(withKey("/api/export"));
       if (!r.ok) throw new Error();
       const blob = await r.blob();
       const name = (r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "inventory.xlsx";
@@ -371,7 +405,7 @@ footer { font-size: 13px; color: var(--muted); text-align: center; }
   render();
   api("/api/items").then((d) => { items = d; render(); }).catch(() => say(listStatus, "Couldn't load the list. Is app.py still running?", "err"));
   if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) startCam();
-  else camMsg.textContent = "This browser can't use the camera here. Open http://127.0.0.1:8765 in Chrome or Firefox.";
+  else useFileMode("Tap Take photo to use your camera.");
 })();
 </script>
 </body>
